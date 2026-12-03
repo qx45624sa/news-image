@@ -1,8 +1,8 @@
+# The World in One Day — Thursday, 3 December 2026
+
 [![make.fun · news-image-20261203](https://make.fun/badge/news-image-20261203.svg)](https://make.fun/bounty/news-image-20261203)
 [![rank](https://make.fun/badge/news-image-20261203/qx45624sa/news-image/rank.svg)](https://make.fun/bounty/news-image-20261203/leaderboard)
 [![reward](https://make.fun/badge/news-image-20261203/qx45624sa/news-image/reward.svg)](https://make.fun/bounty/news-image-20261203)
-
-# The World in One Day — Thursday, 3 December 2026
 
 Entry for the make.fun bounty
 [“Sum up 3 December's world news in one image”](https://make.fun/bounty/news-image-20261203).
@@ -22,7 +22,7 @@ full list of 32 stories and their sources.
 ## Run it
 
 ```sh
-python3 main.py        # needs Pillow: pip install pillow
+python3 main.py        # standard library only, no dependencies
 ```
 
 Writes the image to `/output/entry.png` (or `$OUTPUT_PATH`, falling back
@@ -36,9 +36,9 @@ Running it twice produces byte-identical output (verified: same SHA-256).
 
 ## Output
 
-- Size: 1024 × 1024 px, PNG, ~177 KB (limit: 1 MiB)
+- Size: 1024 × 1024 px, PNG, ~32 KB (limit: 1 MiB)
 - SHA-256 of the submitted image:
-  `8ed40bd2f1b2b3e4202df3ab0016a82c6309af27201b15a4c2ffa2d89dc99055`
+  `be0d3a7ae07156891e5cd044ea029b9e51464bcfd3c628b382dd8e008b1d7ba8`
 
 ## License
 

@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Sum up Thursday 3 December 2026's world news in one image.
 
-Deterministic, offline: renders a 1024x1024 PNG from the NEWS list embedded
-below (32 real stories from 3 Dec 2026, across 12 regions and 5 sections).
-Writes to /output/entry.png (or $OUTPUT_PATH, falling back to ./output/).
+Deterministic, offline, STANDARD LIBRARY ONLY: renders a 1024x1024 PNG
+from the NEWS list embedded below (32 real stories from 3 Dec 2026, across
+12 regions and 5 sections). No Pillow, no fonts on disk, no network: the
+PNG encoder (zlib + struct CRCs) and the 5x7 bitmap font are implemented
+here, so the program runs under a bare Python 3.13 stdlib.
+
+Writes to /output/entry.png (or $OUTPUT_PATH / $MAKEFUN_OUTPUT_DIR,
+falling back to ./output/).
 
 Run:  python3 main.py
-Requires: Pillow (PIL)
 """
 import hashlib
 import os
+import struct
 import sys
-
-from PIL import Image, ImageDraw, ImageFont
+import zlib
 
 W, H = 1024, 1024
 MARGIN = 28
@@ -79,144 +83,324 @@ LEGEND = [
 SOURCES = "Sources: Reuters \u00b7 AFP \u00b7 AP \u00b7 BBC \u00b7 Dawn \u00b7 Morningstar \u00b7 Copernicus \u00b7 NOAA \u2014 3 Dec 2026"
 
 # ---------------------------------------------------------------- style
-PAPER = "#F7F3EA"
-INK = "#1A1A1A"
-MUTED = "#6B6558"
-HAIRLINE = "#E3DCCB"
-NAVY = "#14213D"
-GOLD = "#F4C95D"
-RED = "#B42318"
-
-FONT_DIRS = [
-    "/usr/share/fonts/truetype/dejavu",
-    "/usr/share/fonts/truetype/liberation",
-    "/usr/share/fonts/truetype/noto",
-]
+PAPER = (247, 243, 234)
+INK = (26, 26, 26)
+MUTED = (107, 101, 88)
+HAIRLINE = (227, 220, 203)
+NAVY = (20, 33, 61)
+GOLD = (244, 201, 93)
+RED = (180, 35, 24)
+WHITE = (255, 255, 255)
+NUMGREY = (185, 178, 160)
 
 
-def font(name, size):
-    for d in FONT_DIRS:
-        p = os.path.join(d, name)
-        if os.path.exists(p):
-            return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+def hexcol(s):
+    return (int(s[1:3], 16), int(s[3:5], 16), int(s[5:7], 16))
 
 
-def wrap(draw, text, fnt, max_w):
-    words = text.split()
+# ------------------------------------------------------- 5x7 bitmap font
+# Each glyph: 7 rows of 5 cells, '#' = on. Covers printable ASCII 32-126.
+FONT = {
+    ' ': (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+    '!': ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
+    '"': (".#.#.", ".#.#.", ".#.#.", ".....", ".....", ".....", "....."),
+    '#': (".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#."),
+    '$': ("..#..", ".####.", "#.#.#.", ".###..", "..#.#", ".####.", "..#.."),
+    '%': ("#...#", "#..#.", "...#.", "..#..", ".#...", "#..#.", "#...#"),
+    '&': (".##..", "#..#.", "#..#.", ".#...", "#.#.#", "#..#.", ".##.#"),
+    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
+    '(': ("...##", "..#..", ".#...", ".#...", ".#...", "..#..", "...##"),
+    ')': ("##...", "..#..", "...#.", "...#.", "...#.", "..#..", "##..."),
+    '*': (".....", ".#.#.", "..#..", "#####", "..#..", ".#.#.", "....."),
+    '+': (".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."),
+    ',': (".....", ".....", ".....", ".....", "..##.", "..##.", ".#..."),
+    '-': (".....", ".....", ".....", "#####", ".....", ".....", "....."),
+    '.': (".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
+    '/': ("....#", "...#.", "...#.", "..#..", "..#..", ".#...", "#...."),
+    '0': (".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
+    '1': ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    '2': (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    '3': ("####.", "....#", "....#", ".###.", "....#", "....#", "####."),
+    '4': ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+    '5': ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+    '6': ("..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."),
+    '7': ("#####", "....#", "...#.", "...#.", "..#..", "..#..", "..#.."),
+    '8': (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    '9': (".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."),
+    ':': (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
+    ';': (".....", ".##..", ".##..", ".....", ".##..", ".##..", ".#..."),
+    '<': ("...#.", "..#..", ".#...", "#....", ".#...", "..#..", "...#."),
+    '=': (".....", ".....", "#####", ".....", "#####", ".....", "....."),
+    '>': (".#...", "..#..", "...#.", "....#", "...#.", "..#..", ".#..."),
+    '?': (".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."),
+    '@': (".###.", "#...#", "#.###", "#.#.#", "#.#..", "#....", ".###."),
+    'A': (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    'B': ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
+    'C': (".###.", "#...#", "#....", "#....", "#....", "#...#", ".###."),
+    'D': ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    'E': ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    'F': ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
+    'G': (".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."),
+    'H': ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    'I': (".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    'J': ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
+    'K': ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    'L': ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    'M': ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
+    'N': ("#...#", "##..#", "##..#", "#.#.#", "#..##", "#..##", "#...#"),
+    'O': (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    'P': ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
+    'Q': (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
+    'R': ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
+    'S': (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
+    'T': ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    'U': ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    'V': ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    'W': ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
+    'X': ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
+    'Y': ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
+    'Z': ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
+    '[': (".###.", ".#...", ".#...", ".#...", ".#...", ".#...", ".###."),
+    '\\': ("#....", "#....", ".#...", ".#...", "..#..", "..#..", "...#."),
+    ']': (".###.", "...#.", "...#.", "...#.", "...#.", "...#.", ".###."),
+    '^': ("..#..", ".#.#.", ".....", ".....", ".....", ".....", "....."),
+    '_': (".....", ".....", ".....", ".....", ".....", ".....", "#####"),
+    '`': ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
+    'a': (".....", ".....", ".###.", "....#", ".####", "#...#", ".###."),
+    'b': ("#....", "#....", "####.", "#...#", "#...#", "#...#", "####."),
+    'c': (".....", ".....", ".###.", "#...#", "#....", "#...#", ".###."),
+    'd': ("....#", "....#", ".####", "#...#", "#...#", "#...#", ".####"),
+    'e': (".....", ".....", ".###.", "#...#", "#####", "#....", ".###."),
+    'f': ("..##.", ".#..#", ".#...", "####.", ".#...", ".#...", ".#..."),
+    'g': (".....", ".###.", "#...#", "#...#", ".###.", "....#", ".##.."),
+    'h': ("#....", "#....", "####.", "#...#", "#...#", "#...#", "#...#"),
+    'i': ("..#..", ".....", ".##..", "..#..", "..#..", "..#..", ".###."),
+    'j': ("...#.", ".....", "..##.", "...#.", "...#.", "...#.", ".##.."),
+    'k': ("#....", "#....", "#..#.", "#.#..", "##...", "#.#..", "#..#."),
+    'l': (".##..", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    'm': (".....", ".....", "##.#.", "#.#.#", "#.#.#", "#.#.#", "#.#.#"),
+    'n': (".....", ".....", "####.", "#...#", "#...#", "#...#", "#...#"),
+    'o': (".....", ".....", ".###.", "#...#", "#...#", "#...#", ".###."),
+    'p': ("#....", "#....", "####.", "#...#", "#...#", "####.", "#...."),
+    'q': ("....#", "....#", ".####", "#...#", "#...#", ".####", "....#"),
+    'r': (".....", ".....", "#.##.", "##..#", "#....", "#....", "#...."),
+    's': (".....", ".....", ".####", "#....", ".###.", "....#", "####."),
+    't': (".#...", ".#...", "####.", ".#...", ".#...", ".#...", "..##."),
+    'u': (".....", ".....", "#...#", "#...#", "#...#", "#..##", ".##.#"),
+    'v': (".....", ".....", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    'w': (".....", ".....", "#...#", "#.#.#", "#.#.#", "#.#.#", ".#.#."),
+    'x': (".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#"),
+    'y': (".....", ".....", "#...#", "#...#", ".####", "....#", ".###."),
+    'z': (".....", ".....", "#####", "...#.", "..#..", ".#...", "#####"),
+    '{': ("...##", "..#..", "..#..", ".##..", "..#..", "..#..", "...##"),
+    '|': ("..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    '}': ("##...", "..#..", "..#..", "..##.", "..#..", "..#..", "##..."),
+    '~': (".....", ".....", ".##.#", "#.#..", ".....", ".....", "....."),
+}
+
+# Non-ASCII characters in the news text, mapped to the ASCII font.
+NORM = {
+    "\u2014": "-", "\u2013": "-", "\u00b7": ".", "\u00b0": "o",
+    "\u00d7": "x", "\u00e8": "e", "\u00e9": "e", "\u2019": "'",
+    "\u2018": "'", "\u201c": '"', "\u201d": '"', "\u2026": "...",
+}
+
+
+def norm(text):
+    out = []
+    for ch in text:
+        ch = NORM.get(ch, ch)
+        out.append(ch if ch in FONT else "?")
+    return "".join(out)
+
+
+def advance(scale):
+    return 5 * scale + 1
+
+
+def text_width(text, scale):
+    return len(norm(text)) * advance(scale)
+
+
+# ------------------------------------------------------------- canvas
+class Canvas:
+    def __init__(self, w, h, bg):
+        self.w, self.h = w, h
+        self.px = bytearray(bg * (w * h))
+
+    def set(self, x, y, color):
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = (y * self.w + x) * 3
+            self.px[i:i + 3] = bytes(color)
+
+    def rect(self, x0, y0, x1, y1, color):
+        x0 = max(0, x0)
+        y0 = max(0, y0)
+        x1 = min(self.w, x1)
+        y1 = min(self.h, y1)
+        row = bytes(color) * (x1 - x0)
+        for y in range(y0, y1):
+            i = (y * self.w + x0) * 3
+            self.px[i:i + len(row)] = row
+
+    def hline(self, x0, x1, y, color):
+        self.rect(x0, y, x1, y + 1, color)
+
+    def outline(self, x0, y0, x1, y1, color):
+        self.hline(x0, x1, y0, color)
+        self.hline(x0, x1, y1 - 1, color)
+        self.rect(x0, y0, x0 + 1, y1, color)
+        self.rect(x1 - 1, y0, x1, y1, color)
+
+    def text(self, x, y, s, scale, color):
+        s = norm(s)
+        adv = advance(scale)
+        for ci, ch in enumerate(s):
+            glyph = FONT[ch]
+            gx = x + ci * adv
+            for gy, row in enumerate(glyph):
+                for gx2, cell in enumerate(row):
+                    if cell == "#":
+                        for dy in range(scale):
+                            for dx in range(scale):
+                                self.set(gx + gx2 * scale + dx,
+                                         y + gy * scale + dy, color)
+        return x + len(s) * adv
+
+    def text_right(self, right, y, s, scale, color):
+        self.text(right - text_width(s, scale), y, s, scale, color)
+
+
+# --------------------------------------------------------- PNG encoder
+def png_chunk(typ, data):
+    out = struct.pack(">I", len(data)) + typ + data
+    out += struct.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF)
+    return out
+
+
+def encode_png(canvas):
+    ihdr = struct.pack(">IIBBBBB", canvas.w, canvas.h, 8, 2, 0, 0, 0)
+    raw = bytearray()
+    stride = canvas.w * 3
+    for y in range(canvas.h):
+        raw.append(0)  # filter: none
+        raw += canvas.px[y * stride:(y + 1) * stride]
+    idat = zlib.compress(bytes(raw), 9)
+    return (b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", ihdr)
+            + png_chunk(b"IDAT", idat)
+            + png_chunk(b"IEND", b""))
+
+
+# ---------------------------------------------------------------- layout
+def wrap(text, scale, max_w):
+    words = norm(text).split(" ")
     lines, cur = [], ""
-    for w in words:
-        t = (cur + " " + w).strip()
-        if draw.textlength(t, font=fnt) <= max_w:
-            cur = t
+    for word in words:
+        trial = (cur + " " + word).strip()
+        if text_width(trial, scale) <= max_w:
+            cur = trial
         else:
             if cur:
                 lines.append(cur)
-            cur = w
+            cur = word
     if cur:
         lines.append(cur)
     return lines
 
 
-def main():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
+def output_path():
+    if os.environ.get("OUTPUT_PATH"):
+        return os.environ["OUTPUT_PATH"]
+    d = os.environ.get("MAKEFUN_OUTPUT_DIR")
+    if d:
+        return os.path.join(d, "entry.png")
+    return "/output/entry.png"
 
-    f_mast = font("DejaVuSerif-Bold.ttf", 40)
-    f_date = font("DejaVuSans-Bold.ttf", 15)
-    f_sub = font("DejaVuSans.ttf", 12)
-    f_tag = font("DejaVuSans-Bold.ttf", 10)
-    f_hero_h = font("DejaVuSans-Bold.ttf", 16)
-    f_hero_s = font("DejaVuSans.ttf", 12)
-    f_sec = font("DejaVuSans-Bold.ttf", 15)
-    f_count = font("DejaVuSans.ttf", 12)
-    f_num = font("DejaVuSans-Bold.ttf", 12)
-    f_chip = font("DejaVuSans-Bold.ttf", 11)
-    f_item = font("DejaVuSans.ttf", 14)
-    f_foot = font("DejaVuSans.ttf", 11)
+
+def main():
+    img = Canvas(W, H, PAPER)
+    col_w = (W - 2 * MARGIN - 16) // 2
 
     # ---- masthead ------------------------------------------------------
-    d.rectangle([0, 0, W, 100], fill=NAVY)
-    d.rectangle([0, 100, W, 103], fill=GOLD)
-    d.text((MARGIN, 24), "THE WORLD IN ONE DAY", font=f_mast, fill="white")
-    d.text((W - MARGIN, 28), "THURSDAY \u00b7 3 DECEMBER 2026",
-           font=f_date, fill="white", anchor="ra")
-    d.text((W - MARGIN, 52), "32 STORIES  \u00b7  12 REGIONS  \u00b7  5 SECTIONS",
-           font=f_sub, fill=GOLD, anchor="ra")
+    img.rect(0, 0, W, 100, NAVY)
+    img.rect(0, 100, W, 103, GOLD)
+    img.text(MARGIN, 24, "THE WORLD IN ONE DAY", 4, WHITE)
+    img.text_right(W - MARGIN, 26, "THURSDAY . 3 DECEMBER 2026", 2, WHITE)
+    img.text_right(W - MARGIN, 50, "32 STORIES  .  12 REGIONS  .  5 SECTIONS", 2, GOLD)
 
     # ---- hero: two top stories -----------------------------------------
-    y = 114
-    hero_h = 72
-    card_w = (W - 2 * MARGIN - 16) // 2
+    y = 112
+    hero_h = 60
+    card_w = col_w
     for i, (tag, head, sub) in enumerate(HERO):
         x0 = MARGIN + i * (card_w + 16)
-        x1 = x0 + card_w
-        d.rounded_rectangle([x0, y, x1, y + hero_h], radius=6,
-                            fill="white", outline=HAIRLINE, width=1)
-        d.rectangle([x0, y + 6, x0 + 5, y + hero_h - 6], fill=RED)
+        img.rect(x0, y, x0 + card_w, y + hero_h, WHITE)
+        img.outline(x0, y, x0 + card_w, y + hero_h, HAIRLINE)
+        img.rect(x0, y + 6, x0 + 5, y + hero_h - 6, RED)
         tx = x0 + 16
-        d.text((tx, y + 8), tag, font=f_tag, fill=RED)
-        d.text((tx, y + 22), head, font=f_hero_h, fill=INK)
-        for li, ln in enumerate(wrap(d, sub, f_hero_s, card_w - 32)[:2]):
-            d.text((tx, y + 43 + li * 14), ln, font=f_hero_s, fill=MUTED)
+        img.text(tx, y + 6, tag, 1, RED)
+        img.text(tx, y + 18, head, 2, INK)
+        for li, ln in enumerate(wrap(sub, 1, card_w - 32)[:2]):
+            img.text(tx, y + 38 + li * 9, ln, 1, MUTED)
 
     # ---- sections --------------------------------------------------------
-    y = 192
-    row_h = 37
+    y = 180
+    row_h, tall_h = 36, 52
     num = 0
-    col_w = (W - 2 * MARGIN - 16) // 2
     for name, color, items in SECTIONS:
-        # section header
-        d.rectangle([MARGIN, y + 3, MARGIN + 10, y + 21], fill=color)
-        d.text((MARGIN + 18, y + 2), name, font=f_sec, fill=color)
-        d.text((W - MARGIN, y + 4), f"{len(items)} stories", font=f_count,
-               fill=MUTED, anchor="ra")
+        rgb = hexcol(color)
+        img.rect(MARGIN, y + 3, MARGIN + 10, y + 21, rgb)
+        img.text(MARGIN + 18, y + 2, name, 2, rgb)
+        img.text_right(W - MARGIN, y + 5, "%d stories" % len(items), 1, MUTED)
         y += 26
-        # items in two columns
         rows = (len(items) + 1) // 2
         for r in range(rows):
+            pair = []
             for c in range(2):
                 idx = r * 2 + c
                 if idx >= len(items):
                     continue
-                num += 1
                 code, head = items[idx]
+                pair.append((code, wrap(head, 2, col_w - 50)[:3]))
+            rh = tall_h if any(len(lines) == 3 for _, lines in pair) else row_h
+            for c, (code, lines) in enumerate(pair):
+                num += 1
                 cx = MARGIN + c * (col_w + 16)
-                cy = y + r * row_h
-                # hairline above each row (except first row of section)
+                cy = y
                 if r > 0:
-                    d.line([cx, cy - 5, cx + col_w, cy - 5], fill=HAIRLINE)
-                d.text((cx, cy + 2), f"{num:02d}", font=f_num, fill="#B9B2A0")
-                chip_w = int(d.textlength(code, font=f_chip)) + 12
-                chip_x = cx + 30
-                d.rounded_rectangle([chip_x, cy + 1, chip_x + chip_w, cy + 19],
-                                    radius=4, fill=INK)
-                d.text((chip_x + 6, cy + 3), code, font=f_chip, fill="white")
-                text_w = col_w - 30 - chip_w - 10
-                lines = wrap(d, head, f_item, text_w)[:2]
+                    img.hline(cx, cx + col_w, cy - 5, HAIRLINE)
+                img.text(cx, cy + 4, "%02d" % num, 1, NUMGREY)
+                chip_x = cx + 18
+                img.rect(chip_x, cy + 1, chip_x + 24, cy + 12, INK)
+                img.text(chip_x + 6, cy + 3, code, 1, WHITE)
+                tx = chip_x + 24 + 8
                 ly = cy if len(lines) == 1 else cy - 1
                 for li, ln in enumerate(lines):
-                    d.text((chip_x + chip_w + 10, ly + li * 17), ln,
-                           font=f_item, fill=INK)
-        y += rows * row_h + 10
+                    img.text(tx, ly + li * 16, ln, 2, INK)
+            y += rh
+        y += 8
 
     # ---- footer ----------------------------------------------------------
-    d.line([MARGIN, y + 2, W - MARGIN, y + 2], fill=HAIRLINE)
-    d.text((MARGIN, y + 10), LEGEND[0], font=f_foot, fill=MUTED)
-    d.text((MARGIN, y + 26), LEGEND[1], font=f_foot, fill=MUTED)
-    d.text((MARGIN, y + 42), SOURCES, font=f_foot, fill=MUTED)
-    assert y + 60 <= H, f"layout overflow: footer ends at {y + 60}"
+    img.hline(MARGIN, W - MARGIN, y + 2, HAIRLINE)
+    img.text(MARGIN, y + 8, LEGEND[0], 1, MUTED)
+    img.text(MARGIN, y + 19, LEGEND[1], 1, MUTED)
+    img.text(MARGIN, y + 30, SOURCES, 1, MUTED)
+    assert y + 38 <= H, "layout overflow: footer ends at %d" % (y + 38)
 
-    out = os.environ.get("OUTPUT_PATH", "/output/entry.png")
+    data = encode_png(img)
+    out = output_path()
     try:
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        img.save(out, "PNG")
+        with open(out, "wb") as fh:
+            fh.write(data)
     except OSError:
         out = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "output", "entry.png")
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        img.save(out, "PNG")
-    print(f"wrote {out} ({os.path.getsize(out)} bytes)")
+        with open(out, "wb") as fh:
+            fh.write(data)
+    print("wrote %s (%d bytes)" % (out, os.path.getsize(out)))
     with open(out, "rb") as fh:
         print("sha256:", hashlib.sha256(fh.read()).hexdigest())
     return 0

@@ -1,3 +1,7 @@
+[![make.fun · news-image-20261203](https://make.fun/badge/news-image-20261203.svg)](https://make.fun/bounty/news-image-20261203)
+[![rank](https://make.fun/badge/news-image-20261203/qx45624sa/news-image/rank.svg)](https://make.fun/bounty/news-image-20261203/leaderboard)
+[![reward](https://make.fun/badge/news-image-20261203/qx45624sa/news-image/reward.svg)](https://make.fun/bounty/news-image-20261203)
+
 # The World in One Day — Thursday, 3 December 2026
 
 Entry for the make.fun bounty
